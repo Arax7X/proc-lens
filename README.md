@@ -1,6 +1,7 @@
 # ProcLens
 
 ![Rust CI](https://github.com/Arax7X/proc-lens/actions/workflows/rust.yml/badge.svg)
+![Release](https://img.shields.io/github/v/release/Arax7X/proc-lens)
 
 ProcLens is a read-only Linux process provenance inspector.
 
