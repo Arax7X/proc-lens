@@ -23,6 +23,10 @@ cargo run -- --json
 
 ProcLens is Linux-focused and read-only. It does not terminate, inject, trace, or modify processes.
 
+## Linux support targets
+
+ProcLens reads `/proc/<pid>/comm`, `/proc/<pid>/status`, `/proc/<pid>/exe`, and `/proc/<pid>/cwd`. Kernel and distribution differences may affect executable and metadata availability.
+
 ## Development
 
 ```bash
