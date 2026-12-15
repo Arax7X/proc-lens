@@ -1,0 +1,7 @@
+# Changelog
+
+## 0.1.0
+
+- Initial Linux `/proc` process inspector
+- UID, executable, working-directory, and deleted-binary reporting
+- Optional SHA-256 executable hashes
