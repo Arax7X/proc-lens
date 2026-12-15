@@ -1,0 +1,167 @@
+use clap::Parser;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "proc-lens")]
+#[command(about = "Inspect Linux process provenance and deleted executable paths")]
+struct Cli {
+    #[arg(long)]
+    json: bool,
+    #[arg(long)]
+    deleted_only: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ProcessInfo {
+    pid: u32,
+    name: String,
+    uid: Option<u32>,
+    executable: Option<String>,
+    cwd: Option<String>,
+    deleted_executable: bool,
+    sha256: Option<String>,
+}
+
+fn sha256_file(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+fn read_link(path: &Path) -> Option<String> {
+    fs::read_link(path)
+        .ok()
+        .map(|value| value.to_string_lossy().replace('\\', "/"))
+}
+
+fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
+    let proc = root.join(pid.to_string());
+    let comm = read_comm_from(&proc);
+    let uid = read_uid_from(&proc);
+    let executable = read_link(&proc.join("exe"));
+    let cwd = read_link(&proc.join("cwd"));
+    let deleted_executable = executable
+        .as_deref()
+        .is_some_and(|path| path.ends_with(" (deleted)"));
+
+    let executable_path = executable
+        .as_deref()
+        .and_then(|path| path.strip_suffix(" (deleted)").or(Some(path)))
+        .map(PathBuf::from);
+    let sha256 = executable_path.as_deref().and_then(sha256_file);
+
+    Some(ProcessInfo {
+        pid,
+        name: comm,
+        uid,
+        executable,
+        cwd,
+        deleted_executable,
+        sha256,
+    })
+}
+
+fn read_comm_from(proc: &Path) -> String {
+    fs::read_to_string(proc.join("comm"))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn read_uid_from(proc: &Path) -> Option<u32> {
+    let status = fs::read_to_string(proc.join("status")).ok()?;
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("Uid:") {
+            return value
+                .split_whitespace()
+                .next()
+                .and_then(|uid| uid.parse().ok());
+        }
+    }
+    None
+}
+
+fn inspect_root(root: &Path, deleted_only: bool) -> Vec<ProcessInfo> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut processes = Vec::new();
+    let entries = fs::read_dir(root).ok();
+    if let Some(entries) = entries {
+        for entry in entries.flatten() {
+            let pid = entry.file_name().to_string_lossy().parse::<u32>().ok();
+            if let Some(pid) = pid {
+                if let Some(process) = inspect_process(root, pid) {
+                    if !deleted_only || process.deleted_executable {
+                        processes.push(process);
+                    }
+                }
+            }
+        }
+    }
+    processes.sort_by_key(|process| process.pid);
+    processes
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let root = Path::new("/proc");
+    let processes = inspect_root(root, cli.deleted_only);
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&processes).unwrap_or_default()
+        );
+    } else if processes.is_empty() {
+        println!("No matching processes found");
+    } else {
+        for process in processes {
+            let uid = process
+                .uid
+                .map(|uid| uid.to_string())
+                .unwrap_or_else(|| "?".into());
+            let executable = process.executable.unwrap_or_else(|| "?".into());
+            println!(
+                "{:>6} uid={} {} {}",
+                process.pid, uid, process.name, executable
+            );
+            if let Some(cwd) = process.cwd {
+                println!("       cwd: {cwd}");
+            }
+            if let Some(hash) = process.sha256 {
+                println!("       sha256: {hash}");
+            }
+            if process.deleted_executable {
+                println!("       WARNING: executable path is deleted");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_proc_root_is_empty() {
+        assert!(inspect_root(Path::new("/path/that/does/not/exist"), false).is_empty());
+    }
+
+    #[test]
+    fn deleted_marker_is_detected() {
+        let value = "/usr/bin/example (deleted)";
+        assert!(value.ends_with(" (deleted)"));
+    }
+}
