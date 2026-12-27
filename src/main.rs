@@ -13,6 +13,12 @@ struct Cli {
     json: bool,
     #[arg(long)]
     deleted_only: bool,
+    /// Only processes whose name contains this text.
+    #[arg(long)]
+    name: Option<String>,
+    /// Only this process.
+    #[arg(long)]
+    pid: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -132,7 +138,13 @@ fn inspect_root(root: &Path, deleted_only: bool) -> Vec<ProcessInfo> {
 fn main() {
     let cli = Cli::parse();
     let root = Path::new("/proc");
-    let processes = inspect_root(root, cli.deleted_only);
+    let mut processes = inspect_root(root, cli.deleted_only);
+    processes.retain(|process| {
+        cli.name
+            .as_deref()
+            .is_none_or(|name| process.name.contains(name))
+            && cli.pid.is_none_or(|pid| process.pid == pid)
+    });
     if cli.json {
         println!(
             "{}",
