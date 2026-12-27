@@ -23,6 +23,7 @@ struct ProcessInfo {
     executable: Option<String>,
     cwd: Option<String>,
     deleted_executable: bool,
+    temporary_executable: bool,
     sha256: Option<String>,
 }
 
@@ -56,6 +57,13 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         .as_deref()
         .is_some_and(|path| path.ends_with(" (deleted)"));
 
+    // Programs started from world-writable folders are a common sign of intrusion.
+    let temporary_executable = executable.as_deref().is_some_and(|path| {
+        ["/tmp/", "/var/tmp/", "/dev/shm/"]
+            .iter()
+            .any(|folder| path.starts_with(folder))
+    });
+
     // Opening the link itself reaches the running file, even after it was deleted.
     let sha256 = sha256_file(&proc.join("exe"));
 
@@ -66,6 +74,7 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         executable,
         cwd,
         deleted_executable,
+        temporary_executable,
         sha256,
     })
 }
@@ -143,6 +152,9 @@ fn main() {
             if process.deleted_executable {
                 println!("       WARNING: executable path is deleted");
             }
+            if process.temporary_executable {
+                println!("       WARNING: running from a temporary folder");
+            }
         }
     }
 }
@@ -173,5 +185,20 @@ mod tests {
     fn deleted_marker_is_detected() {
         let value = "/usr/bin/example (deleted)";
         assert!(value.ends_with(" (deleted)"));
+    }
+}
+
+#[cfg(test)]
+mod temporary {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn tmp_is_flagged() {
+        let root = std::env::temp_dir().join(format!("pl-tmp-{}", std::process::id()));
+        fs::create_dir_all(root.join("7")).unwrap();
+        std::os::unix::fs::symlink("/dev/shm/x", root.join("7/exe")).unwrap();
+        assert!(inspect_process(&root, 7).unwrap().temporary_executable);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
