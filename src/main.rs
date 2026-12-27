@@ -3,7 +3,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Parser)]
 #[command(name = "proc-lens")]
@@ -56,11 +56,8 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         .as_deref()
         .is_some_and(|path| path.ends_with(" (deleted)"));
 
-    let executable_path = executable
-        .as_deref()
-        .and_then(|path| path.strip_suffix(" (deleted)").or(Some(path)))
-        .map(PathBuf::from);
-    let sha256 = executable_path.as_deref().and_then(sha256_file);
+    // Opening the link itself reaches the running file, even after it was deleted.
+    let sha256 = sha256_file(&proc.join("exe"));
 
     Some(ProcessInfo {
         pid,
@@ -157,6 +154,19 @@ mod tests {
     #[test]
     fn missing_proc_root_is_empty() {
         assert!(inspect_root(Path::new("/path/that/does/not/exist"), false).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hash_follows_the_exe_link() {
+        let root = std::env::temp_dir().join(format!("proc-lens-{}", std::process::id()));
+        let proc = root.join("1");
+        fs::create_dir_all(&proc).unwrap();
+        fs::write(root.join("program"), b"abc").unwrap();
+        std::os::unix::fs::symlink(root.join("program"), proc.join("exe")).unwrap();
+        let hash = inspect_process(&root, 1).unwrap().sha256;
+        assert_eq!(hash, sha256_file(&root.join("program")));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
