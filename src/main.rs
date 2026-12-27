@@ -22,6 +22,7 @@ struct ProcessInfo {
     uid: Option<u32>,
     executable: Option<String>,
     cwd: Option<String>,
+    command_line: Option<String>,
     deleted_executable: bool,
     temporary_executable: bool,
     sha256: Option<String>,
@@ -53,6 +54,12 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
     let uid = read_uid_from(&proc);
     let executable = read_link(&proc.join("exe"));
     let cwd = read_link(&proc.join("cwd"));
+    // Arguments are separated by NUL bytes.
+    let command_line = fs::read(proc.join("cmdline")).ok().and_then(|bytes| {
+        let text = String::from_utf8_lossy(&bytes).replace('\0', " ");
+        let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+        (!text.is_empty()).then_some(text)
+    });
     let deleted_executable = executable
         .as_deref()
         .is_some_and(|path| path.ends_with(" (deleted)"));
@@ -73,6 +80,7 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         uid,
         executable,
         cwd,
+        command_line,
         deleted_executable,
         temporary_executable,
         sha256,
@@ -143,6 +151,9 @@ fn main() {
                 "{:>6} uid={} {} {}",
                 process.pid, uid, process.name, executable
             );
+            if let Some(command_line) = process.command_line {
+                println!("       command: {command_line}");
+            }
             if let Some(cwd) = process.cwd {
                 println!("       cwd: {cwd}");
             }
@@ -199,6 +210,21 @@ mod temporary {
         fs::create_dir_all(root.join("7")).unwrap();
         std::os::unix::fs::symlink("/dev/shm/x", root.join("7/exe")).unwrap();
         assert!(inspect_process(&root, 7).unwrap().temporary_executable);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod command {
+    use super::*;
+
+    #[test]
+    fn arguments_are_joined() {
+        let root = std::env::temp_dir().join(format!("pl-cmd-{}", std::process::id()));
+        fs::create_dir_all(root.join("8")).unwrap();
+        fs::write(root.join("8/cmdline"), b"nc\0-l\x004444\0").unwrap();
+        let found = inspect_process(&root, 8).unwrap().command_line;
+        assert_eq!(found.as_deref(), Some("nc -l 4444"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
