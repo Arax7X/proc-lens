@@ -13,6 +13,9 @@ struct Cli {
     json: bool,
     #[arg(long)]
     deleted_only: bool,
+    /// Only processes with a warning.
+    #[arg(long)]
+    flagged: bool,
     /// Only processes whose name contains this text.
     #[arg(long)]
     name: Option<String>,
@@ -32,6 +35,10 @@ struct ProcessInfo {
     deleted_executable: bool,
     temporary_executable: bool,
     sha256: Option<String>,
+}
+
+fn flagged(process: &ProcessInfo) -> bool {
+    process.deleted_executable || process.temporary_executable
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
@@ -144,6 +151,7 @@ fn main() {
             .as_deref()
             .is_none_or(|name| process.name.contains(name))
             && cli.pid.is_none_or(|pid| process.pid == pid)
+            && (!cli.flagged || flagged(process))
     });
     if cli.json {
         println!(
@@ -237,6 +245,21 @@ mod command {
         fs::write(root.join("8/cmdline"), b"nc\0-l\x004444\0").unwrap();
         let found = inspect_process(&root, 8).unwrap().command_line;
         assert_eq!(found.as_deref(), Some("nc -l 4444"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod flag_filter {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_in_tmp_is_flagged() {
+        let root = std::env::temp_dir().join(format!("pl-flag-{}", std::process::id()));
+        fs::create_dir_all(root.join("9")).unwrap();
+        std::os::unix::fs::symlink("/tmp/x", root.join("9/exe")).unwrap();
+        assert!(flagged(&inspect_process(&root, 9).unwrap()));
         fs::remove_dir_all(&root).unwrap();
     }
 }
