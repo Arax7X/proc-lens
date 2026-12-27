@@ -32,3 +32,12 @@ cargo test
 cargo fmt --check
 cargo clippy -- -D warnings
 ```
+
+## Filtering
+
+```sh
+proc-lens --name nginx
+proc-lens --pid 1234
+```
+
+Each process shows its command line. Programs running from `/tmp`, `/var/tmp` or `/dev/shm` are flagged. Command lines can contain secrets, so take care when sharing the output.
