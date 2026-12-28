@@ -134,7 +134,13 @@ fn read_uid_from(proc: &Path) -> Option<u32> {
     None
 }
 
-fn inspect_root(root: &Path, deleted_only: bool) -> Vec<ProcessInfo> {
+/// `wanted` is asked before a process is inspected, so programs that are filtered
+/// out are never read and hashed.
+fn inspect_root(
+    root: &Path,
+    deleted_only: bool,
+    wanted: impl Fn(u32, &Path) -> bool,
+) -> Vec<ProcessInfo> {
     if !root.is_dir() {
         return Vec::new();
     }
@@ -143,7 +149,7 @@ fn inspect_root(root: &Path, deleted_only: bool) -> Vec<ProcessInfo> {
     if let Some(entries) = entries {
         for entry in entries.flatten() {
             let pid = entry.file_name().to_string_lossy().parse::<u32>().ok();
-            if let Some(pid) = pid {
+            if let Some(pid) = pid.filter(|pid| wanted(*pid, &root.join(pid.to_string()))) {
                 if let Some(process) = inspect_process(root, pid) {
                     if !deleted_only || process.deleted_executable {
                         processes.push(process);
@@ -159,14 +165,14 @@ fn inspect_root(root: &Path, deleted_only: bool) -> Vec<ProcessInfo> {
 fn main() {
     let cli = Cli::parse();
     let root = Path::new("/proc");
-    let mut processes = inspect_root(root, cli.deleted_only);
-    processes.retain(|process| {
-        cli.name
-            .as_deref()
-            .is_none_or(|name| process.name.contains(name))
-            && cli.pid.is_none_or(|pid| process.pid == pid)
-            && (!cli.flagged || flagged(process))
+    let mut processes = inspect_root(root, cli.deleted_only, |pid, proc| {
+        cli.pid.is_none_or(|only| pid == only)
+            && cli
+                .name
+                .as_deref()
+                .is_none_or(|name| read_comm_from(proc).contains(name))
     });
+    processes.retain(|process| !cli.flagged || flagged(process));
     // A reader such as `head` may close the pipe early; that is not an error.
     let _ = write_report(&mut std::io::stdout().lock(), &processes, cli.json);
 }
@@ -225,7 +231,9 @@ mod tests {
 
     #[test]
     fn missing_proc_root_is_empty() {
-        assert!(inspect_root(Path::new("/path/that/does/not/exist"), false).is_empty());
+        assert!(
+            inspect_root(Path::new("/path/that/does/not/exist"), false, |_, _| true).is_empty()
+        );
     }
 
     #[cfg(unix)]
@@ -321,5 +329,20 @@ mod hostile_name {
     #[test]
     fn newlines_and_escapes_are_shown_not_obeyed() {
         assert_eq!(printable("a\nWARNING\u{1b}[2J"), "a\\nWARNING\\u{1b}[2J");
+    }
+}
+
+#[cfg(test)]
+mod early_filter {
+    use super::*;
+
+    #[test]
+    fn unwanted_processes_are_not_inspected() {
+        let root = std::env::temp_dir().join(format!("pl-early-{}", std::process::id()));
+        fs::create_dir_all(root.join("3")).unwrap();
+        fs::create_dir_all(root.join("4")).unwrap();
+        let found = inspect_root(&root, false, |pid, _| pid == 4);
+        assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [4]);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
