@@ -2,7 +2,7 @@ use clap::Parser;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 #[derive(Parser)]
@@ -153,41 +153,53 @@ fn main() {
             && cli.pid.is_none_or(|pid| process.pid == pid)
             && (!cli.flagged || flagged(process))
     });
-    if cli.json {
-        println!(
+    // A reader such as `head` may close the pipe early; that is not an error.
+    let _ = write_report(&mut std::io::stdout().lock(), &processes, cli.json);
+}
+
+fn write_report(
+    out: &mut impl Write,
+    processes: &[ProcessInfo],
+    json: bool,
+) -> std::io::Result<()> {
+    if json {
+        writeln!(
+            out,
             "{}",
             serde_json::to_string_pretty(&processes).unwrap_or_default()
-        );
+        )?;
     } else if processes.is_empty() {
-        println!("No matching processes found");
+        writeln!(out, "No matching processes found")?;
     } else {
         for process in processes {
             let uid = process
                 .uid
                 .map(|uid| uid.to_string())
                 .unwrap_or_else(|| "?".into());
-            let executable = process.executable.unwrap_or_else(|| "?".into());
-            println!(
+            let executable = process.executable.as_deref().unwrap_or("?");
+            writeln!(
+                out,
                 "{:>6} uid={} {} {}",
                 process.pid, uid, process.name, executable
-            );
-            if let Some(command_line) = process.command_line {
-                println!("       command: {command_line}");
+            )?;
+            if let Some(command_line) = &process.command_line {
+                writeln!(out, "       command: {command_line}")?;
             }
-            if let Some(cwd) = process.cwd {
-                println!("       cwd: {cwd}");
+            if let Some(cwd) = &process.cwd {
+                writeln!(out, "       cwd: {cwd}")?;
             }
-            if let Some(hash) = process.sha256 {
-                println!("       sha256: {hash}");
+            if let Some(hash) = &process.sha256 {
+                writeln!(out, "       sha256: {hash}")?;
             }
             if process.deleted_executable {
-                println!("       WARNING: executable path is deleted");
+                writeln!(out, "       WARNING: executable path is deleted")?;
             }
             if process.temporary_executable {
-                println!("       WARNING: running from a temporary folder");
+                writeln!(out, "       WARNING: running from a temporary folder")?;
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -261,5 +273,26 @@ mod flag_filter {
         std::os::unix::fs::symlink("/tmp/x", root.join("9/exe")).unwrap();
         assert!(flagged(&inspect_process(&root, 9).unwrap()));
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod closed_pipe {
+    use super::*;
+
+    struct Closed;
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_is_an_error_value_not_a_panic() {
+        assert!(write_report(&mut Closed, &[], false).is_err());
     }
 }
