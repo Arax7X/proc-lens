@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Control characters in process names and paths are escaped in the text report.
 - Piping into `head` no longer ends in a crash message.
 - The checksum is of the running program, even if its file was replaced or deleted
 

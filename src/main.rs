@@ -55,6 +55,20 @@ fn sha256_file(path: &Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
+/// Process names and paths are chosen by whoever starts the program. Control
+/// characters are shown escaped so they cannot fake lines or drive the terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 fn read_link(path: &Path) -> Option<String> {
     fs::read_link(path)
         .ok()
@@ -176,17 +190,20 @@ fn write_report(
                 .uid
                 .map(|uid| uid.to_string())
                 .unwrap_or_else(|| "?".into());
-            let executable = process.executable.as_deref().unwrap_or("?");
+            let executable = printable(process.executable.as_deref().unwrap_or("?"));
             writeln!(
                 out,
                 "{:>6} uid={} {} {}",
-                process.pid, uid, process.name, executable
+                process.pid,
+                uid,
+                printable(&process.name),
+                executable
             )?;
             if let Some(command_line) = &process.command_line {
                 writeln!(out, "       command: {command_line}")?;
             }
             if let Some(cwd) = &process.cwd {
-                writeln!(out, "       cwd: {cwd}")?;
+                writeln!(out, "       cwd: {}", printable(cwd))?;
             }
             if let Some(hash) = &process.sha256 {
                 writeln!(out, "       sha256: {hash}")?;
@@ -294,5 +311,15 @@ mod closed_pipe {
     #[test]
     fn a_closed_pipe_is_an_error_value_not_a_panic() {
         assert!(write_report(&mut Closed, &[], false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hostile_name {
+    use super::*;
+
+    #[test]
+    fn newlines_and_escapes_are_shown_not_obeyed() {
+        assert_eq!(printable("a\nWARNING\u{1b}[2J"), "a\\nWARNING\\u{1b}[2J");
     }
 }
