@@ -27,6 +27,7 @@ struct Cli {
 #[derive(Clone, Debug, Serialize)]
 struct ProcessInfo {
     pid: u32,
+    ppid: Option<u32>,
     name: String,
     uid: Option<u32>,
     executable: Option<String>,
@@ -78,7 +79,8 @@ fn read_link(path: &Path) -> Option<String> {
 fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
     let proc = root.join(pid.to_string());
     let comm = read_comm_from(&proc);
-    let uid = read_uid_from(&proc);
+    let uid = read_status_number(&proc, "Uid:");
+    let ppid = read_status_number(&proc, "PPid:");
     let executable = read_link(&proc.join("exe"));
     let cwd = read_link(&proc.join("cwd"));
     // Arguments are separated by NUL bytes.
@@ -103,6 +105,7 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
 
     Some(ProcessInfo {
         pid,
+        ppid,
         name: comm,
         uid,
         executable,
@@ -121,14 +124,14 @@ fn read_comm_from(proc: &Path) -> String {
         .to_string()
 }
 
-fn read_uid_from(proc: &Path) -> Option<u32> {
+fn read_status_number(proc: &Path, field: &str) -> Option<u32> {
     let status = fs::read_to_string(proc.join("status")).ok()?;
     for line in status.lines() {
-        if let Some(value) = line.strip_prefix("Uid:") {
+        if let Some(value) = line.strip_prefix(field) {
             return value
                 .split_whitespace()
                 .next()
-                .and_then(|uid| uid.parse().ok());
+                .and_then(|number| number.parse().ok());
         }
     }
     None
@@ -199,8 +202,11 @@ fn write_report(
             let executable = printable(process.executable.as_deref().unwrap_or("?"));
             writeln!(
                 out,
-                "{:>6} uid={} {} {}",
+                "{:>6} ppid={} uid={} {} {}",
                 process.pid,
+                process
+                    .ppid
+                    .map_or_else(|| "?".into(), |ppid| ppid.to_string()),
                 uid,
                 printable(&process.name),
                 executable
@@ -343,6 +349,25 @@ mod early_filter {
         fs::create_dir_all(root.join("4")).unwrap();
         let found = inspect_root(&root, false, |pid, _| pid == 4);
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [4]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod parent {
+    use super::*;
+
+    #[test]
+    fn parent_and_user_are_read() {
+        let root = std::env::temp_dir().join(format!("pl-ppid-{}", std::process::id()));
+        fs::create_dir_all(root.join("5")).unwrap();
+        fs::write(
+            root.join("5/status"),
+            "Name:\tx\nPPid:\t42\nUid:\t1000\t1000\n",
+        )
+        .unwrap();
+        let found = inspect_process(&root, 5).unwrap();
+        assert_eq!((found.ppid, found.uid), (Some(42), Some(1000)));
         fs::remove_dir_all(&root).unwrap();
     }
 }

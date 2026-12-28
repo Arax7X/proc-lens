@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Each process now shows its parent (`ppid`), in text and JSON.
 - `--pid` and `--name` only read and hash the processes asked for, so they answer much faster.
 - Control characters in process names and paths are escaped in the text report.
 - Piping into `head` no longer ends in a crash message.
