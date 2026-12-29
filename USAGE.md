@@ -45,3 +45,5 @@ Each process shows its command line. Programs running from `/tmp`, `/var/tmp` or
 ## Only what needs a look
 
 `proc-lens --flagged` lists processes whose program was deleted or runs from a temporary folder.
+
+Without `sudo`, other users' programs cannot be read. ProcLens says how many it could not check.

@@ -36,6 +36,8 @@ struct ProcessInfo {
     deleted_executable: bool,
     temporary_executable: bool,
     sha256: Option<String>,
+    /// The program could not be looked at, so no warning can be given for it.
+    unchecked: bool,
 }
 
 fn flagged(process: &ProcessInfo) -> bool {
@@ -82,6 +84,10 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
     let uid = read_status_number(&proc, "Uid:");
     let ppid = read_status_number(&proc, "PPid:");
     let executable = read_link(&proc.join("exe"));
+    // Kernel threads have no program to check.
+    let unchecked = fs::read_link(proc.join("exe"))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        && !kernel_thread(&proc);
     let cwd = read_link(&proc.join("cwd"));
     // Arguments are separated by NUL bytes.
     let command_line = fs::read(proc.join("cmdline")).ok().and_then(|bytes| {
@@ -114,6 +120,24 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         deleted_executable,
         temporary_executable,
         sha256,
+        unchecked,
+    })
+}
+
+fn kernel_thread(proc: &Path) -> bool {
+    const PF_KTHREAD: u64 = 0x0020_0000;
+    let stat = fs::read_to_string(proc.join("stat")).unwrap_or_default();
+    // The name before the last ")" may contain spaces; flags are the 7th field after it.
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(6)?.parse::<u64>().ok())
+        .is_some_and(|flags| flags & PF_KTHREAD != 0)
+}
+
+/// Said when some programs were hidden from us, so an empty list is not taken as clean.
+fn unchecked_note(processes: &[ProcessInfo]) -> Option<String> {
+    let count = processes.iter().filter(|p| p.unchecked).count();
+    (count > 0).then(|| {
+        format!("proc-lens: {count} process(es) could not be checked (permission denied; try sudo)")
     })
 }
 
@@ -160,11 +184,7 @@ fn name_matches(proc: &Path, wanted: &str) -> bool {
 
 /// `wanted` is asked before a process is inspected, so programs that are filtered
 /// out are never read and hashed.
-fn inspect_root(
-    root: &Path,
-    deleted_only: bool,
-    wanted: impl Fn(u32, &Path) -> bool,
-) -> Vec<ProcessInfo> {
+fn inspect_root(root: &Path, wanted: impl Fn(u32, &Path) -> bool) -> Vec<ProcessInfo> {
     if !root.is_dir() {
         return Vec::new();
     }
@@ -175,9 +195,7 @@ fn inspect_root(
             let pid = entry.file_name().to_string_lossy().parse::<u32>().ok();
             if let Some(pid) = pid.filter(|pid| wanted(*pid, &root.join(pid.to_string()))) {
                 if let Some(process) = inspect_process(root, pid) {
-                    if !deleted_only || process.deleted_executable {
-                        processes.push(process);
-                    }
+                    processes.push(process);
                 }
             }
         }
@@ -189,16 +207,22 @@ fn inspect_root(
 fn main() {
     let cli = Cli::parse();
     let root = Path::new("/proc");
-    let mut processes = inspect_root(root, cli.deleted_only, |pid, proc| {
+    let mut processes = inspect_root(root, |pid, proc| {
         cli.pid.is_none_or(|only| pid == only)
             && cli
                 .name
                 .as_deref()
                 .is_none_or(|name| name_matches(proc, name))
     });
-    processes.retain(|process| !cli.flagged || flagged(process));
+    let note = unchecked_note(&processes);
+    processes.retain(|process| {
+        (!cli.flagged || flagged(process)) && (!cli.deleted_only || process.deleted_executable)
+    });
     // A reader such as `head` may close the pipe early; that is not an error.
     let _ = write_report(&mut std::io::stdout().lock(), &processes, cli.json);
+    if let Some(note) = note {
+        eprintln!("{note}");
+    }
 }
 
 fn write_report(
@@ -258,9 +282,7 @@ mod tests {
 
     #[test]
     fn missing_proc_root_is_empty() {
-        assert!(
-            inspect_root(Path::new("/path/that/does/not/exist"), false, |_, _| true).is_empty()
-        );
+        assert!(inspect_root(Path::new("/path/that/does/not/exist"), |_, _| true).is_empty());
     }
 
     #[cfg(unix)]
@@ -368,7 +390,7 @@ mod early_filter {
         let root = std::env::temp_dir().join(format!("pl-early-{}", std::process::id()));
         fs::create_dir_all(root.join("3")).unwrap();
         fs::create_dir_all(root.join("4")).unwrap();
-        let found = inspect_root(&root, false, |pid, _| pid == 4);
+        let found = inspect_root(&root, |pid, _| pid == 4);
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [4]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -406,6 +428,26 @@ mod long_name {
         assert!(name_matches(&root, "systemd-journald"));
         assert!(!name_matches(&root, "systemd-journaldx"));
         assert!(!name_matches(&root, "lib"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hidden_programs {
+    use super::*;
+
+    #[test]
+    fn they_are_counted_and_kernel_threads_are_not() {
+        let root = std::env::temp_dir().join(format!("pl-hidden-{}", std::process::id()));
+        fs::create_dir_all(root.join("6")).unwrap();
+        fs::write(root.join("6/stat"), "6 (a ) b) S 2 0 0 0 -1 69238880 0\n").unwrap();
+        assert!(kernel_thread(&root.join("6")));
+        let mut process = inspect_process(&root, 6).unwrap();
+        assert!(unchecked_note(std::slice::from_ref(&process)).is_none());
+        process.unchecked = true;
+        assert!(unchecked_note(&[process])
+            .unwrap()
+            .contains("1 process(es)"));
         fs::remove_dir_all(&root).unwrap();
     }
 }
