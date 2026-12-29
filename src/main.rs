@@ -137,6 +137,27 @@ fn read_status_number(proc: &Path, field: &str) -> Option<u32> {
     None
 }
 
+/// The kernel keeps only 15 bytes of a name, so a longer one is completed from the
+/// program's path or its first argument.
+fn name_matches(proc: &Path, wanted: &str) -> bool {
+    let comm = read_comm_from(proc);
+    if comm.contains(wanted) {
+        return true;
+    }
+    if comm.len() < 15 {
+        return false;
+    }
+    let exe = read_link(&proc.join("exe"));
+    let argv = fs::read(proc.join("cmdline")).unwrap_or_default();
+    let first = String::from_utf8_lossy(argv.split(|&b| b == 0).next().unwrap_or_default());
+    let found = [exe.as_deref(), Some(first.as_ref())]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.rsplit('/').next())
+        .any(|full| full.starts_with(&comm) && full.contains(wanted));
+    found
+}
+
 /// `wanted` is asked before a process is inspected, so programs that are filtered
 /// out are never read and hashed.
 fn inspect_root(
@@ -173,7 +194,7 @@ fn main() {
             && cli
                 .name
                 .as_deref()
-                .is_none_or(|name| read_comm_from(proc).contains(name))
+                .is_none_or(|name| name_matches(proc, name))
     });
     processes.retain(|process| !cli.flagged || flagged(process));
     // A reader such as `head` may close the pipe early; that is not an error.
@@ -368,6 +389,23 @@ mod parent {
         .unwrap();
         let found = inspect_process(&root, 5).unwrap();
         assert_eq!((found.ppid, found.uid), (Some(42), Some(1000)));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod long_name {
+    use super::*;
+
+    #[test]
+    fn a_name_longer_than_the_kernel_keeps_is_found() {
+        let root = std::env::temp_dir().join(format!("pl-long-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("comm"), "systemd-journal\n").unwrap();
+        fs::write(root.join("cmdline"), b"/lib/systemd/systemd-journald\0").unwrap();
+        assert!(name_matches(&root, "systemd-journald"));
+        assert!(!name_matches(&root, "systemd-journaldx"));
+        assert!(!name_matches(&root, "lib"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

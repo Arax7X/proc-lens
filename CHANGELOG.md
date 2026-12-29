@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--name` finds programs whose name is longer than the 15 characters the kernel keeps.
 - Each process now shows its parent (`ppid`), in text and JSON.
 - `--pid` and `--name` only read and hash the processes asked for, so they answer much faster.
 - Control characters in process names and paths are escaped in the text report.
