@@ -11,6 +11,9 @@ use std::path::Path;
 struct Cli {
     #[arg(long)]
     json: bool,
+    /// Print comma-separated values for a spreadsheet
+    #[arg(long, conflicts_with = "json")]
+    csv: bool,
     #[arg(long)]
     deleted_only: bool,
     /// Only processes with a warning.
@@ -219,10 +222,48 @@ fn main() {
         (!cli.flagged || flagged(process)) && (!cli.deleted_only || process.deleted_executable)
     });
     // A reader such as `head` may close the pipe early; that is not an error.
-    let _ = write_report(&mut std::io::stdout().lock(), &processes, cli.json);
+    let out = &mut std::io::stdout().lock();
+    let _ = if cli.csv {
+        write_csv(out, &processes)
+    } else {
+        write_report(out, &processes, cli.json)
+    };
     if let Some(note) = note {
         eprintln!("{note}");
     }
+}
+
+/// Any program can choose its own name and arguments, so a cell must not be able
+/// to start a formula when the file is opened in Excel.
+fn csv_cell(value: &str) -> String {
+    let mut text = printable(value);
+    if text.starts_with(['=', '+', '-', '@']) {
+        text.insert(0, '\'');
+    }
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "pid,ppid,uid,name,executable,flagged,sha256,command_line"
+    )?;
+    for p in processes {
+        let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        writeln!(
+            out,
+            "{},{},{},{},{},{},{},{}",
+            p.pid,
+            number(p.ppid),
+            number(p.uid),
+            csv_cell(&p.name),
+            csv_cell(p.executable.as_deref().unwrap_or_default()),
+            flagged(p),
+            p.sha256.as_deref().unwrap_or_default(),
+            csv_cell(p.command_line.as_deref().unwrap_or_default()),
+        )?;
+    }
+    Ok(())
 }
 
 fn write_report(
@@ -449,5 +490,19 @@ mod hidden_programs {
             .unwrap()
             .contains("1 process(es)"));
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod csv_export {
+    use super::*;
+
+    #[test]
+    fn cells_are_quoted_and_cannot_be_formulas() {
+        assert_eq!(csv_cell("a,\"b\""), "\"a,\"\"b\"\"\"");
+        assert_eq!(csv_cell("=cmd()"), "\"'=cmd()\"");
+        let mut out = Vec::new();
+        write_csv(&mut out, &[]).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("pid,ppid,uid,"));
     }
 }
