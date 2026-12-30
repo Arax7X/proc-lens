@@ -1,8 +1,10 @@
 use clap::Parser;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 #[derive(Parser)]
@@ -19,6 +21,9 @@ struct Cli {
     /// Only processes with a warning.
     #[arg(long)]
     flagged: bool,
+    /// Only processes that accept TCP connections.
+    #[arg(long)]
+    listening: bool,
     /// Only processes whose name contains this text.
     #[arg(long)]
     name: Option<String>,
@@ -39,6 +44,8 @@ struct ProcessInfo {
     deleted_executable: bool,
     temporary_executable: bool,
     sha256: Option<String>,
+    /// TCP addresses this process accepts connections on.
+    listening: Vec<SocketAddr>,
     /// The program could not be looked at, so no warning can be given for it.
     unchecked: bool,
 }
@@ -123,8 +130,65 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         deleted_executable,
         temporary_executable,
         sha256,
+        listening: listening_on(&proc),
         unchecked,
     })
+}
+
+/// An address as /proc/net/tcp writes it: hexadecimal words in the machine's byte order.
+fn socket_address(text: &str) -> Option<SocketAddr> {
+    let (address, port) = text.split_once(':')?;
+    let mut bytes = Vec::new();
+    for word in address.as_bytes().chunks(8) {
+        let word = std::str::from_utf8(word).ok()?;
+        bytes.extend(u32::from_str_radix(word, 16).ok()?.to_ne_bytes());
+    }
+    let ip = match bytes.len() {
+        4 => IpAddr::from(<[u8; 4]>::try_from(bytes).ok()?),
+        16 => IpAddr::from(<[u8; 16]>::try_from(bytes).ok()?),
+        _ => return None,
+    };
+    Some(SocketAddr::new(ip, u16::from_str_radix(port, 16).ok()?))
+}
+
+/// The process's listening sockets: the sockets it holds open that its own network
+/// (which differs inside a container) lists as listening.
+fn listening_on(proc: &Path) -> Vec<SocketAddr> {
+    let held: HashSet<String> = fs::read_dir(proc.join("fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let target = read_link(&entry.path())?;
+            let inode = target.strip_prefix("socket:[")?.strip_suffix(']')?;
+            Some(inode.to_string())
+        })
+        .collect();
+    let mut found = Vec::new();
+    if held.is_empty() {
+        return found;
+    }
+    for table in ["net/tcp", "net/tcp6"] {
+        for line in read_text(&proc.join(table))
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+        {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            // State 0A is listening; the tenth field is the socket's number.
+            if fields.len() > 9 && fields[3] == "0A" && held.contains(fields[9]) {
+                found.extend(socket_address(fields[1]));
+            }
+        }
+    }
+    found.sort_by_key(|a| (a.port(), a.ip()));
+    found.dedup();
+    found
+}
+
+fn address_list(addresses: &[SocketAddr]) -> String {
+    let shown: Vec<String> = addresses.iter().map(SocketAddr::to_string).collect();
+    shown.join(", ")
 }
 
 fn kernel_thread(proc: &Path) -> bool {
@@ -228,7 +292,9 @@ fn main() {
     });
     let note = unchecked_note(&processes);
     processes.retain(|process| {
-        (!cli.flagged || flagged(process)) && (!cli.deleted_only || process.deleted_executable)
+        (!cli.flagged || flagged(process))
+            && (!cli.deleted_only || process.deleted_executable)
+            && (!cli.listening || !process.listening.is_empty())
     });
     // A reader such as `head` may close the pipe early; that is not an error.
     let out = &mut std::io::stdout().lock();
@@ -255,13 +321,13 @@ fn csv_cell(value: &str) -> String {
 fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result<()> {
     writeln!(
         out,
-        "pid,ppid,uid,name,executable,flagged,sha256,command_line"
+        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening"
     )?;
     for p in processes {
         let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{}",
             p.pid,
             number(p.ppid),
             number(p.uid),
@@ -270,6 +336,7 @@ fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result
             flagged(p),
             p.sha256.as_deref().unwrap_or_default(),
             csv_cell(p.command_line.as_deref().unwrap_or_default()),
+            csv_cell(&address_list(&p.listening)),
         )?;
     }
     Ok(())
@@ -308,6 +375,13 @@ fn write_report(
             )?;
             if let Some(command_line) = &process.command_line {
                 writeln!(out, "       command: {}", printable(command_line))?;
+            }
+            if !process.listening.is_empty() {
+                writeln!(
+                    out,
+                    "       listening: {}",
+                    address_list(&process.listening)
+                )?;
             }
             if let Some(cwd) = &process.cwd {
                 writeln!(out, "       cwd: {}", printable(cwd))?;
@@ -556,5 +630,38 @@ mod multiline_command {
         write_report(&mut out, std::slice::from_ref(&process), false).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("command: sh -c cd /opt\\n./run\n"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod listening_sockets {
+    use super::*;
+
+    #[cfg(all(unix, target_endian = "little"))]
+    #[test]
+    fn only_the_sockets_the_process_holds_are_listed() {
+        let root = std::env::temp_dir().join(format!("pl-listen-{}", std::process::id()));
+        fs::create_dir_all(root.join("fd")).unwrap();
+        fs::create_dir_all(root.join("net")).unwrap();
+        for (fd, inode) in [("3", 111), ("4", 222), ("5", 333)] {
+            std::os::unix::fs::symlink(format!("socket:[{inode}]"), root.join("fd").join(fd))
+                .unwrap();
+        }
+        let line = |local: &str, state: &str, inode: u32| {
+            format!("0: {local} 00000000:0000 {state} 0:0 0:0 0 0 0 {inode} 1\n")
+        };
+        let v4 = [
+            "header\n".to_string(),
+            line("0100007F:1538", "0A", 111),
+            line("0100007F:1539", "01", 222),
+            line("00000000:0016", "0A", 999),
+        ]
+        .concat();
+        let v6 = "header\n".to_string() + &line(&format!("{:032}:0050", 0), "0A", 333);
+        fs::write(root.join("net/tcp"), v4).unwrap();
+        fs::write(root.join("net/tcp6"), v6).unwrap();
+        let found = address_list(&listening_on(&root));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, "[::]:80, 127.0.0.1:5432");
     }
 }

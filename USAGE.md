@@ -51,3 +51,9 @@ Without `sudo`, other users' programs cannot be read. ProcLens says how many it 
 ## Spreadsheet export
 
 `proc-lens --flagged --csv > processes.csv` opens in Excel. Command lines can contain secrets, so take care when sharing the file.
+
+## Listening processes
+
+Each process shows the TCP addresses it accepts connections on. `proc-lens --listening` lists only
+those, and it combines with `--flagged` to find a program from a temporary folder that waits for
+connections. Other users' processes need `sudo`.
