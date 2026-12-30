@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A command line with several lines, such as a `sh -c` script, is shown with `\n` between them instead of the words running together.
 - Programs with names that are not valid text, or cut in the middle of a letter, show their parent and user again and are found by `--name`.
 - `--csv` exports the process list for spreadsheets.
 - Says how many processes it was not allowed to check, so an empty `--flagged` list is not mistaken for a clean one.

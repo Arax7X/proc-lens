@@ -95,7 +95,7 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
     // Arguments are separated by NUL bytes.
     let command_line = fs::read(proc.join("cmdline")).ok().and_then(|bytes| {
         let text = String::from_utf8_lossy(&bytes).replace('\0', " ");
-        let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+        let text = text.trim().to_string();
         (!text.is_empty()).then_some(text)
     });
     let deleted_executable = executable
@@ -307,7 +307,7 @@ fn write_report(
                 executable
             )?;
             if let Some(command_line) = &process.command_line {
-                writeln!(out, "       command: {command_line}")?;
+                writeln!(out, "       command: {}", printable(command_line))?;
             }
             if let Some(cwd) = &process.cwd {
                 writeln!(out, "       cwd: {}", printable(cwd))?;
@@ -538,5 +538,23 @@ mod odd_bytes {
         assert!(found.name.starts_with("abcdefghijklmn"));
         assert!(name_matches(&proc, "abcdefghijklmn\u{e9}"));
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod multiline_command {
+    use super::*;
+
+    #[test]
+    fn lines_of_a_script_are_not_glued_together() {
+        let root = std::env::temp_dir().join(format!("pl-lines-{}", std::process::id()));
+        fs::create_dir_all(root.join("8")).unwrap();
+        fs::write(root.join("8/cmdline"), b"sh\0-c\0cd /opt\n./run\0").unwrap();
+        let process = inspect_process(&root, 8).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let mut out = Vec::new();
+        write_report(&mut out, std::slice::from_ref(&process), false).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("command: sh -c cd /opt\\n./run\n"), "{text}");
     }
 }
