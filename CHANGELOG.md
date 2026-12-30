@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Programs with names that are not valid text, or cut in the middle of a letter, show their parent and user again and are found by `--name`.
 - `--csv` exports the process list for spreadsheets.
 - Says how many processes it was not allowed to check, so an empty `--flagged` list is not mistaken for a clean one.
 - `--name` finds programs whose name is longer than the 15 characters the kernel keeps.

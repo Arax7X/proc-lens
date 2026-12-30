@@ -129,7 +129,7 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
 
 fn kernel_thread(proc: &Path) -> bool {
     const PF_KTHREAD: u64 = 0x0020_0000;
-    let stat = fs::read_to_string(proc.join("stat")).unwrap_or_default();
+    let stat = read_text(&proc.join("stat")).unwrap_or_default();
     // The name before the last ")" may contain spaces; flags are the 7th field after it.
     stat.rsplit_once(')')
         .and_then(|(_, rest)| rest.split_whitespace().nth(6)?.parse::<u64>().ok())
@@ -144,15 +144,22 @@ fn unchecked_note(processes: &[ProcessInfo]) -> Option<String> {
     })
 }
 
+/// The files in /proc hold names as raw bytes. A name that is not valid UTF-8, or
+/// that the kernel cut in the middle of a letter, must not make the file unreadable.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn read_comm_from(proc: &Path) -> String {
-    fs::read_to_string(proc.join("comm"))
+    read_text(&proc.join("comm"))
         .unwrap_or_default()
         .trim()
         .to_string()
 }
 
 fn read_status_number(proc: &Path, field: &str) -> Option<u32> {
-    let status = fs::read_to_string(proc.join("status")).ok()?;
+    let status = read_text(&proc.join("status"))?;
     for line in status.lines() {
         if let Some(value) = line.strip_prefix(field) {
             return value
@@ -171,7 +178,9 @@ fn name_matches(proc: &Path, wanted: &str) -> bool {
     if comm.contains(wanted) {
         return true;
     }
-    if comm.len() < 15 {
+    // A letter cut in half by the kernel is not part of the name.
+    let kept = comm.trim_end_matches(char::REPLACEMENT_CHARACTER);
+    if fs::read(proc.join("comm")).map_or(0, |bytes| bytes.trim_ascii_end().len()) < 15 {
         return false;
     }
     let exe = read_link(&proc.join("exe"));
@@ -181,7 +190,7 @@ fn name_matches(proc: &Path, wanted: &str) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|path| path.rsplit('/').next())
-        .any(|full| full.starts_with(&comm) && full.contains(wanted));
+        .any(|full| full.starts_with(kept) && full.contains(wanted));
     found
 }
 
@@ -504,5 +513,30 @@ mod csv_export {
         let mut out = Vec::new();
         write_csv(&mut out, &[]).unwrap();
         assert!(String::from_utf8(out).unwrap().starts_with("pid,ppid,uid,"));
+    }
+}
+
+#[cfg(test)]
+mod odd_bytes {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_not_utf8_keeps_its_details() {
+        let root = std::env::temp_dir().join(format!("pl-bytes-{}", std::process::id()));
+        let proc = root.join("2");
+        fs::create_dir_all(&proc).unwrap();
+        // The kernel cut the last letter of this name after its first byte.
+        fs::write(proc.join("comm"), b"abcdefghijklmn\xc3\n").unwrap();
+        fs::write(
+            proc.join("status"),
+            b"Name:\tabcdefghijklmn\xc3\nPPid:\t42\nUid:\t1000\n",
+        )
+        .unwrap();
+        fs::write(proc.join("cmdline"), "/opt/abcdefghijklmn\u{e9}\0").unwrap();
+        let found = inspect_process(&root, 2).unwrap();
+        assert_eq!((found.ppid, found.uid), (Some(42), Some(1000)));
+        assert!(found.name.starts_with("abcdefghijklmn"));
+        assert!(name_matches(&proc, "abcdefghijklmn\u{e9}"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
