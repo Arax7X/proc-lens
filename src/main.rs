@@ -321,13 +321,13 @@ fn csv_cell(value: &str) -> String {
 fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result<()> {
     writeln!(
         out,
-        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening"
+        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked"
     )?;
     for p in processes {
         let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             p.pid,
             number(p.ppid),
             number(p.uid),
@@ -337,6 +337,8 @@ fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result
             p.sha256.as_deref().unwrap_or_default(),
             csv_cell(p.command_line.as_deref().unwrap_or_default()),
             csv_cell(&address_list(&p.listening)),
+            csv_cell(p.cwd.as_deref().unwrap_or_default()),
+            p.unchecked,
         )?;
     }
     Ok(())
@@ -663,5 +665,23 @@ mod listening_sockets {
         let found = address_list(&listening_on(&root));
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, "[::]:80, 127.0.0.1:5432");
+    }
+}
+
+#[cfg(test)]
+mod csv_folder {
+    use super::*;
+
+    #[test]
+    fn the_working_folder_is_exported() {
+        let root = std::env::temp_dir().join(format!("pl-csvcwd-{}", std::process::id()));
+        fs::create_dir_all(root.join("8")).unwrap();
+        let mut process = inspect_process(&root, 8).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        process.cwd = Some("/srv/app".into());
+        let mut out = Vec::new();
+        write_csv(&mut out, &[process]).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.ends_with(",\"/srv/app\",false\n"), "{text}");
     }
 }
