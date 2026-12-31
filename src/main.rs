@@ -85,7 +85,7 @@ fn printable(text: &str) -> String {
 fn read_link(path: &Path) -> Option<String> {
     fs::read_link(path)
         .ok()
-        .map(|value| value.to_string_lossy().replace('\\', "/"))
+        .map(|value| value.to_string_lossy().into_owned())
 }
 
 fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
@@ -683,5 +683,20 @@ mod csv_folder {
         write_csv(&mut out, &[process]).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.ends_with(",\"/srv/app\",false\n"), "{text}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod backslash {
+    use super::*;
+
+    #[test]
+    fn a_backslash_in_a_path_is_part_of_the_name() {
+        let root = std::env::temp_dir().join(format!("pl-slash-{}", std::process::id()));
+        fs::create_dir_all(root.join("4")).unwrap();
+        std::os::unix::fs::symlink(r"/opt/a\b/run", root.join("4/exe")).unwrap();
+        let found = inspect_process(&root, 4).unwrap().executable;
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.as_deref(), Some(r"/opt/a\b/run"));
     }
 }
