@@ -243,14 +243,20 @@ fn read_comm_from(proc: &Path) -> String {
         .to_string()
 }
 
+/// The first number of a field, except for `Uid:`, where the second is the one
+/// that counts: it lists the real user, then the effective one.
 fn read_status_number(proc: &Path, field: &str) -> Option<u32> {
     let status = read_text(&proc.join("status"))?;
     for line in status.lines() {
         if let Some(value) = line.strip_prefix(field) {
-            return value
-                .split_whitespace()
-                .next()
-                .and_then(|number| number.parse().ok());
+            let mut numbers = value.split_whitespace();
+            let first = numbers.next();
+            let wanted = if field == "Uid:" {
+                numbers.next().or(first)
+            } else {
+                first
+            };
+            return wanted.and_then(|number| number.parse().ok());
         }
     }
     None
@@ -766,6 +772,22 @@ mod preload {
         assert!(flagged(&found));
         fs::write(root.join("4/environ"), b"LD_PRELOAD=\0").unwrap();
         assert!(!flagged(&inspect_process(&root, 4).unwrap()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod effective_user {
+    use super::*;
+
+    #[test]
+    fn a_setuid_program_counts_as_the_user_it_acts_as() {
+        let root = std::env::temp_dir().join(format!("pl-euid-{}", std::process::id()));
+        fs::create_dir_all(root.join("3")).unwrap();
+        fs::write(root.join("3/status"), "Uid:\t1000\t0\t0\t0\n").unwrap();
+        assert_eq!(inspect_process(&root, 3).unwrap().uid, Some(0));
+        assert!(run_by(&root.join("3"), 0));
+        assert!(!run_by(&root.join("3"), 1000));
         fs::remove_dir_all(&root).unwrap();
     }
 }

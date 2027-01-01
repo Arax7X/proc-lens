@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The user shown, and matched by `--user`, is the effective one, so a setuid program counts as the user whose rights it has.
 - A program started with LD_PRELOAD is flagged.
 - --user shows one user's processes.
 - Each process shows the TCP addresses it listens on, and `--listening` lists only those processes.
