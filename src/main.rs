@@ -78,7 +78,11 @@ fn sha256_file(path: &Path) -> Option<String> {
 fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            // Besides control characters, some invisible ones reorder or hide
+            // the text around them.
+            let disguises = matches!(c,
+                '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+            if c.is_control() || disguises {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -789,5 +793,17 @@ mod effective_user {
         assert!(run_by(&root.join("3"), 0));
         assert!(!run_by(&root.join("3"), 1000));
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod disguised_name {
+    use super::*;
+
+    #[test]
+    fn reordering_and_invisible_characters_are_shown() {
+        assert_eq!(printable("gpj.\u{202e}exe"), "gpj.\\u{202e}exe");
+        assert_eq!(printable("ss\u{200b}hd"), "ss\\u{200b}hd");
+        assert_eq!(printable("żółć 漢字"), "żółć 漢字");
     }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Invisible characters that reorder or hide text are escaped in names, paths and command lines.
 - The user shown, and matched by `--user`, is the effective one, so a setuid program counts as the user whose rights it has.
 - A program started with LD_PRELOAD is flagged.
 - --user shows one user's processes.
