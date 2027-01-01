@@ -27,6 +27,9 @@ struct Cli {
     /// Only processes whose name contains this text.
     #[arg(long)]
     name: Option<String>,
+    /// Only processes run by this user number, such as 0 for root.
+    #[arg(long)]
+    user: Option<u32>,
     /// Only this process.
     #[arg(long)]
     pid: Option<u32>,
@@ -200,6 +203,11 @@ fn kernel_thread(proc: &Path) -> bool {
         .is_some_and(|flags| flags & PF_KTHREAD != 0)
 }
 
+/// The effective user of the process is the one asked for.
+fn run_by(proc: &Path, user: u32) -> bool {
+    read_status_number(proc, "Uid:") == Some(user)
+}
+
 /// Said when some programs were hidden from us, so an empty list is not taken as clean.
 fn unchecked_note(processes: &[ProcessInfo]) -> Option<String> {
     let count = processes.iter().filter(|p| p.unchecked).count();
@@ -289,6 +297,7 @@ fn main() {
                 .name
                 .as_deref()
                 .is_none_or(|name| name_matches(proc, name))
+            && cli.user.is_none_or(|user| run_by(proc, user))
     });
     let note = unchecked_note(&processes);
     processes.retain(|process| {
@@ -698,5 +707,22 @@ mod backslash {
         let found = inspect_process(&root, 4).unwrap().executable;
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(found.as_deref(), Some(r"/opt/a\b/run"));
+    }
+}
+
+#[cfg(test)]
+mod user_filter {
+    use super::*;
+
+    #[test]
+    fn the_effective_user_is_compared() {
+        let root = std::env::temp_dir().join(format!("pl-user-{}", std::process::id()));
+        fs::create_dir_all(root.join("3")).unwrap();
+        fs::write(root.join("3/status"), "Uid:\t1000\t0\t0\t0\n").unwrap();
+        let effective = read_status_number(&root.join("3"), "Uid:").unwrap();
+        assert!(run_by(&root.join("3"), effective));
+        assert!(!run_by(&root.join("3"), 4242));
+        assert!(!run_by(&root.join("missing"), effective));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
