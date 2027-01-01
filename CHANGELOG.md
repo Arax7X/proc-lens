@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The value of an option, as in `bash -o pipefail` or `python3 -W ignore`, is no longer taken for the script, and `python3 -um module` is not mistaken for one.
 - Programs that use a kernel thread name are flagged.
 - A shell or interpreter running a script from `/tmp`, `/var/tmp` or `/dev/shm` is flagged.
 - Invisible characters that reorder or hide text are escaped in names, paths and command lines.

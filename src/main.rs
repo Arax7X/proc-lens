@@ -90,6 +90,52 @@ fn in_temporary_folder(path: &str) -> bool {
         .any(|folder| path.starts_with(folder))
 }
 
+/// What an interpreter's option says about the arguments after it.
+enum Follows {
+    /// They may still name the script.
+    Script,
+    /// The next one belongs to the option, as in `bash -o pipefail`.
+    Value,
+    /// There is no script file.
+    Code,
+}
+
+/// `option` is the argument without its first "-".
+fn what_follows(program: &str, option: &str) -> Follows {
+    let letters = option.bytes().all(|b| b.is_ascii_alphabetic());
+    let (code, value) = match program {
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash" => (
+            letters && option.contains(['c', 's']),
+            matches!(option, "-rcfile" | "-init-file") || letters && option.ends_with(['o', 'O']),
+        ),
+        p if p.starts_with("python") => {
+            // Switches without a value may be written together before the last one.
+            let last = option.trim_start_matches(|c| "bBdEiIOPqsSuv".contains(c));
+            (
+                option.is_empty() || last.starts_with(['c', 'm']),
+                matches!(last, "W" | "X"),
+            )
+        }
+        "node" => (
+            matches!(option, "" | "e" | "p" | "pe" | "-eval" | "-print"),
+            matches!(option, "r" | "-require" | "-import"),
+        ),
+        "php" => (matches!(option, "" | "r"), matches!(option, "c" | "d")),
+        "lua" => (matches!(option, "" | "e"), option == "l"),
+        _ => (
+            option.is_empty() || letters && option.ends_with(['e', 'E']),
+            option == "I",
+        ),
+    };
+    if code {
+        Follows::Code
+    } else if value {
+        Follows::Value
+    } else {
+        Follows::Script
+    }
+}
+
 /// The script an interpreter such as `bash` or `python3` was given, when it is in
 /// a temporary folder. The program itself is then in its usual place.
 fn temporary_script(executable: &str, cmdline: &[u8], cwd: Option<&str>) -> Option<String> {
@@ -105,19 +151,18 @@ fn temporary_script(executable: &str, cmdline: &[u8], cwd: Option<&str>) -> Opti
     let mut arguments = cmdline.split(|byte| *byte == 0).skip(1);
     let script = loop {
         let argument = String::from_utf8_lossy(arguments.next()?);
-        let Some(option) = argument.strip_prefix('-') else {
+        // A shell also takes "+o name" to switch an option off.
+        let plus = shell && argument.starts_with('+');
+        let Some(option) = argument.strip_prefix(if plus { '+' } else { '-' }) else {
             break argument.into_owned();
         };
-        // With these the code comes from the command line or a module, not a file.
-        let inline = if shell {
-            !option.starts_with('-') && option.contains(['c', 's'])
-        } else if python {
-            matches!(option, "c" | "m" | "")
-        } else {
-            matches!(option, "e" | "r" | "p" | "")
-        };
-        if inline {
-            return None;
+        match what_follows(program, option) {
+            // The code comes from the command line or a module, not a file.
+            Follows::Code => return None,
+            Follows::Value => {
+                arguments.next()?;
+            }
+            Follows::Script => {}
         }
     };
     if script.is_empty() {
@@ -943,5 +988,40 @@ mod posing {
             Some("/usr/bin/x"),
             Some("[celery] worker")
         ));
+    }
+}
+
+#[cfg(test)]
+mod option_values {
+    use super::*;
+
+    #[test]
+    fn the_value_of_an_option_is_not_the_script() {
+        let found = |program: &str, arguments: &[&str]| {
+            let cmdline = arguments.join("\0") + "\0";
+            temporary_script(program, cmdline.as_bytes(), Some("/tmp"))
+        };
+        for (program, arguments) in [
+            (
+                "/bin/bash",
+                &["bash", "-euo", "pipefail", "/opt/run.sh"][..],
+            ),
+            ("/bin/bash", &["bash", "+o", "posix", "/opt/run.sh"]),
+            ("/bin/python3", &["python3", "-W", "ignore", "/opt/a.py"]),
+            ("/bin/python3", &["python3", "-um", "http.server"]),
+            ("/bin/perl", &["perl", "-ne", "print"]),
+            ("/bin/node", &["node", "-r", "dotenv", "/opt/a.js"]),
+        ] {
+            assert_eq!(found(program, arguments), None, "{arguments:?}");
+        }
+        let script = Some("/tmp/run.sh".to_string());
+        assert_eq!(
+            found("/bin/bash", &["bash", "-o", "pipefail", "run.sh"]),
+            script
+        );
+        assert_eq!(
+            found("/bin/python3", &["python3", "-X", "dev", "run.sh"]),
+            script
+        );
     }
 }
