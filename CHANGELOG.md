@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A program started with LD_PRELOAD is flagged.
 - --user shows one user's processes.
 - Each process shows the TCP addresses it listens on, and `--listening` lists only those processes.
 - A command line with several lines, such as a `sh -c` script, is shown with `\n` between them instead of the words running together.

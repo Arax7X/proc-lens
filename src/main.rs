@@ -47,6 +47,8 @@ struct ProcessInfo {
     deleted_executable: bool,
     temporary_executable: bool,
     sha256: Option<String>,
+    /// Libraries forced into the program with LD_PRELOAD.
+    preload: Option<String>,
     /// TCP addresses this process accepts connections on.
     listening: Vec<SocketAddr>,
     /// The program could not be looked at, so no warning can be given for it.
@@ -54,7 +56,7 @@ struct ProcessInfo {
 }
 
 fn flagged(process: &ProcessInfo) -> bool {
-    process.deleted_executable || process.temporary_executable
+    process.deleted_executable || process.temporary_executable || process.preload.is_some()
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
@@ -133,9 +135,20 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         deleted_executable,
         temporary_executable,
         sha256,
+        preload: preloaded(&proc),
         listening: listening_on(&proc),
         unchecked,
     })
+}
+
+/// The value of LD_PRELOAD the program was started with.
+fn preloaded(proc: &Path) -> Option<String> {
+    let environment = fs::read(proc.join("environ")).ok()?;
+    environment
+        .split(|byte| *byte == 0)
+        .find_map(|pair| pair.strip_prefix(b"LD_PRELOAD="))
+        .map(|value| String::from_utf8_lossy(value).trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// An address as /proc/net/tcp writes it: hexadecimal words in the machine's byte order.
@@ -330,13 +343,13 @@ fn csv_cell(value: &str) -> String {
 fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result<()> {
     writeln!(
         out,
-        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked"
+        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked,preload"
     )?;
     for p in processes {
         let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{}",
             p.pid,
             number(p.ppid),
             number(p.uid),
@@ -348,6 +361,7 @@ fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result
             csv_cell(&address_list(&p.listening)),
             csv_cell(p.cwd.as_deref().unwrap_or_default()),
             p.unchecked,
+            csv_cell(p.preload.as_deref().unwrap_or_default()),
         )?;
     }
     Ok(())
@@ -402,6 +416,13 @@ fn write_report(
             }
             if process.deleted_executable {
                 writeln!(out, "       WARNING: executable path is deleted")?;
+            }
+            if let Some(libraries) = &process.preload {
+                writeln!(
+                    out,
+                    "       WARNING: LD_PRELOAD is set: {}",
+                    printable(libraries)
+                )?;
             }
             if process.temporary_executable {
                 writeln!(out, "       WARNING: running from a temporary folder")?;
@@ -691,7 +712,7 @@ mod csv_folder {
         let mut out = Vec::new();
         write_csv(&mut out, &[process]).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.ends_with(",\"/srv/app\",false\n"), "{text}");
+        assert!(text.ends_with(",\"/srv/app\",false,\"\"\n"), "{text}");
     }
 }
 
@@ -723,6 +744,28 @@ mod user_filter {
         assert!(run_by(&root.join("3"), effective));
         assert!(!run_by(&root.join("3"), 4242));
         assert!(!run_by(&root.join("missing"), effective));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod preload {
+    use super::*;
+
+    #[test]
+    fn a_forced_library_is_flagged() {
+        let root = std::env::temp_dir().join(format!("pl-preload-{}", std::process::id()));
+        fs::create_dir_all(root.join("4")).unwrap();
+        fs::write(
+            root.join("4/environ"),
+            b"HOME=/root\0LD_PRELOAD=/tmp/x.so\0",
+        )
+        .unwrap();
+        let found = inspect_process(&root, 4).unwrap();
+        assert_eq!(found.preload.as_deref(), Some("/tmp/x.so"));
+        assert!(flagged(&found));
+        fs::write(root.join("4/environ"), b"LD_PRELOAD=\0").unwrap();
+        assert!(!flagged(&inspect_process(&root, 4).unwrap()));
         fs::remove_dir_all(&root).unwrap();
     }
 }
