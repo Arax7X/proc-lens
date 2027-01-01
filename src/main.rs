@@ -62,6 +62,25 @@ fn flagged(process: &ProcessInfo) -> bool {
         || process.temporary_executable
         || process.temporary_script.is_some()
         || process.preload.is_some()
+        || posing_as_kernel(
+            process.executable.as_deref(),
+            process.command_line.as_deref(),
+        )
+}
+
+/// Real kernel threads have no program file. One that has, and still calls itself
+/// something like `[kworker/0:1]`, is hiding in the process list.
+fn posing_as_kernel(executable: Option<&str>, command_line: Option<&str>) -> bool {
+    const NAMES: [&str; 6] = [
+        "[kworker",
+        "[ksoftirqd",
+        "[kthreadd",
+        "[kswapd",
+        "[migration/",
+        "[rcu_",
+    ];
+    executable.is_some()
+        && command_line.is_some_and(|line| NAMES.iter().any(|name| line.starts_with(name)))
 }
 
 /// Programs started from world-writable folders are a common sign of intrusion.
@@ -492,6 +511,12 @@ fn write_report(
                     printable(libraries)
                 )?;
             }
+            if posing_as_kernel(
+                process.executable.as_deref(),
+                process.command_line.as_deref(),
+            ) {
+                writeln!(out, "       WARNING: program is posing as a kernel thread")?;
+            }
             if process.temporary_executable {
                 writeln!(out, "       WARNING: running from a temporary folder")?;
             }
@@ -903,5 +928,20 @@ mod script_in_tmp {
             found("/usr/bin/bash", "bash /opt/x.sh /tmp/y", "/tmp"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod posing {
+    use super::*;
+
+    #[test]
+    fn a_program_with_a_kernel_name_is_caught() {
+        assert!(posing_as_kernel(Some("/usr/bin/x"), Some("[kworker/0:1]")));
+        assert!(!posing_as_kernel(None, Some("[kworker/0:1]")));
+        assert!(!posing_as_kernel(
+            Some("/usr/bin/x"),
+            Some("[celery] worker")
+        ));
     }
 }
