@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Programs that use a kernel thread name are flagged.
 - A shell or interpreter running a script from `/tmp`, `/var/tmp` or `/dev/shm` is flagged.
 - Invisible characters that reorder or hide text are escaped in names, paths and command lines.
 - The user shown, and matched by `--user`, is the effective one, so a setuid program counts as the user whose rights it has.
