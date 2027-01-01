@@ -40,7 +40,7 @@ proc-lens --name nginx
 proc-lens --pid 1234
 ```
 
-Each process shows its command line. Programs running from `/tmp`, `/var/tmp` or `/dev/shm` are flagged. Command lines can contain secrets, so take care when sharing the output.
+Each process shows its command line. Programs running from `/tmp`, `/var/tmp` or `/dev/shm`, and shells or interpreters running a script from there, are flagged. Command lines can contain secrets, so take care when sharing the output.
 
 ## Only what needs a look
 

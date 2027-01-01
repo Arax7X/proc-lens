@@ -46,6 +46,8 @@ struct ProcessInfo {
     command_line: Option<String>,
     deleted_executable: bool,
     temporary_executable: bool,
+    /// The script in a temporary folder that an interpreter was started with.
+    temporary_script: Option<String>,
     sha256: Option<String>,
     /// Libraries forced into the program with LD_PRELOAD.
     preload: Option<String>,
@@ -56,7 +58,62 @@ struct ProcessInfo {
 }
 
 fn flagged(process: &ProcessInfo) -> bool {
-    process.deleted_executable || process.temporary_executable || process.preload.is_some()
+    process.deleted_executable
+        || process.temporary_executable
+        || process.temporary_script.is_some()
+        || process.preload.is_some()
+}
+
+/// Programs started from world-writable folders are a common sign of intrusion.
+fn in_temporary_folder(path: &str) -> bool {
+    ["/tmp/", "/var/tmp/", "/dev/shm/"]
+        .iter()
+        .any(|folder| path.starts_with(folder))
+}
+
+/// The script an interpreter such as `bash` or `python3` was given, when it is in
+/// a temporary folder. The program itself is then in its usual place.
+fn temporary_script(executable: &str, cmdline: &[u8], cwd: Option<&str>) -> Option<String> {
+    let program = executable
+        .trim_end_matches(" (deleted)")
+        .rsplit('/')
+        .next()?;
+    let shell = matches!(program, "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash");
+    let python = program.starts_with("python");
+    if !(shell || python || matches!(program, "perl" | "ruby" | "node" | "php" | "lua")) {
+        return None;
+    }
+    let mut arguments = cmdline.split(|byte| *byte == 0).skip(1);
+    let script = loop {
+        let argument = String::from_utf8_lossy(arguments.next()?);
+        let Some(option) = argument.strip_prefix('-') else {
+            break argument.into_owned();
+        };
+        // With these the code comes from the command line or a module, not a file.
+        let inline = if shell {
+            !option.starts_with('-') && option.contains(['c', 's'])
+        } else if python {
+            matches!(option, "c" | "m" | "")
+        } else {
+            matches!(option, "e" | "r" | "p" | "")
+        };
+        if inline {
+            return None;
+        }
+    };
+    if script.is_empty() {
+        return None;
+    }
+    let path = if script.starts_with('/') {
+        script
+    } else {
+        format!(
+            "{}/{}",
+            cwd?.trim_end_matches('/'),
+            script.trim_start_matches("./")
+        )
+    };
+    in_temporary_folder(&path).then_some(path)
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
@@ -118,11 +175,10 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         .as_deref()
         .is_some_and(|path| path.ends_with(" (deleted)"));
 
-    // Programs started from world-writable folders are a common sign of intrusion.
-    let temporary_executable = executable.as_deref().is_some_and(|path| {
-        ["/tmp/", "/var/tmp/", "/dev/shm/"]
-            .iter()
-            .any(|folder| path.starts_with(folder))
+    let temporary_executable = executable.as_deref().is_some_and(in_temporary_folder);
+    let temporary_script = executable.as_deref().and_then(|program| {
+        let arguments = fs::read(proc.join("cmdline")).ok()?;
+        temporary_script(program, &arguments, cwd.as_deref())
     });
 
     // Opening the link itself reaches the running file, even after it was deleted.
@@ -138,6 +194,7 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         command_line,
         deleted_executable,
         temporary_executable,
+        temporary_script,
         sha256,
         preload: preloaded(&proc),
         listening: listening_on(&proc),
@@ -353,13 +410,13 @@ fn csv_cell(value: &str) -> String {
 fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result<()> {
     writeln!(
         out,
-        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked,preload"
+        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked,preload,script"
     )?;
     for p in processes {
         let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
             p.pid,
             number(p.ppid),
             number(p.uid),
@@ -372,6 +429,7 @@ fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result
             csv_cell(p.cwd.as_deref().unwrap_or_default()),
             p.unchecked,
             csv_cell(p.preload.as_deref().unwrap_or_default()),
+            csv_cell(p.temporary_script.as_deref().unwrap_or_default()),
         )?;
     }
     Ok(())
@@ -436,6 +494,13 @@ fn write_report(
             }
             if process.temporary_executable {
                 writeln!(out, "       WARNING: running from a temporary folder")?;
+            }
+            if let Some(script) = &process.temporary_script {
+                writeln!(
+                    out,
+                    "       WARNING: script in a temporary folder: {}",
+                    printable(script)
+                )?;
             }
         }
     }
@@ -722,7 +787,7 @@ mod csv_folder {
         let mut out = Vec::new();
         write_csv(&mut out, &[process]).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.ends_with(",\"/srv/app\",false,\"\"\n"), "{text}");
+        assert!(text.ends_with(",\"/srv/app\",false,\"\",\"\"\n"), "{text}");
     }
 }
 
@@ -805,5 +870,38 @@ mod disguised_name {
         assert_eq!(printable("gpj.\u{202e}exe"), "gpj.\\u{202e}exe");
         assert_eq!(printable("ss\u{200b}hd"), "ss\\u{200b}hd");
         assert_eq!(printable("żółć 漢字"), "żółć 漢字");
+    }
+}
+
+#[cfg(test)]
+mod script_in_tmp {
+    use super::*;
+
+    #[test]
+    fn the_script_an_interpreter_runs_is_looked_at() {
+        let found = |program: &str, arguments: &str, cwd: &str| {
+            let cmdline = arguments.replace(' ', "\0") + "\0";
+            temporary_script(program, cmdline.as_bytes(), Some(cwd))
+        };
+        let script = Some("/tmp/x.sh".to_string());
+        assert_eq!(found("/usr/bin/bash", "bash /tmp/x.sh", "/"), script);
+        assert_eq!(found("/usr/bin/dash", "sh -e ./x.sh", "/tmp"), script);
+        assert_eq!(
+            found("/usr/bin/python3.13", "python3 -u x.sh", "/tmp"),
+            script
+        );
+        for (program, arguments) in [
+            ("/usr/bin/bash", "bash -c make"),
+            ("/usr/bin/bash", "bash"),
+            ("/usr/bin/python3.13", "python3 -m http.server"),
+            ("/usr/bin/perl", "perl -e print"),
+            ("/usr/bin/vim", "vim notes"),
+        ] {
+            assert_eq!(found(program, arguments, "/tmp"), None, "{arguments}");
+        }
+        assert_eq!(
+            found("/usr/bin/bash", "bash /opt/x.sh /tmp/y", "/tmp"),
+            None
+        );
     }
 }
