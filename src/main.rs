@@ -51,6 +51,8 @@ struct ProcessInfo {
     sha256: Option<String>,
     /// Libraries forced into the program with LD_PRELOAD.
     preload: Option<String>,
+    /// Libraries forced into the program with LD_AUDIT.
+    audit: Option<String>,
     /// TCP addresses this process accepts connections on.
     listening: Vec<SocketAddr>,
     /// The program could not be looked at, so no warning can be given for it.
@@ -62,6 +64,7 @@ fn flagged(process: &ProcessInfo) -> bool {
         || process.temporary_executable
         || process.temporary_script.is_some()
         || process.preload.is_some()
+        || process.audit.is_some()
         || posing_as_kernel(
             process.executable.as_deref(),
             process.command_line.as_deref(),
@@ -273,18 +276,20 @@ fn inspect_process(root: &Path, pid: u32) -> Option<ProcessInfo> {
         temporary_executable,
         temporary_script,
         sha256,
-        preload: preloaded(&proc),
+        preload: environment_value(&proc, b"LD_PRELOAD="),
+        audit: environment_value(&proc, b"LD_AUDIT="),
         listening: listening_on(&proc),
         unchecked,
     })
 }
 
-/// The value of LD_PRELOAD the program was started with.
-fn preloaded(proc: &Path) -> Option<String> {
+/// The value of an environment variable the program was started with, where `name`
+/// ends in "=".
+fn environment_value(proc: &Path, name: &[u8]) -> Option<String> {
     let environment = fs::read(proc.join("environ")).ok()?;
     environment
         .split(|byte| *byte == 0)
-        .find_map(|pair| pair.strip_prefix(b"LD_PRELOAD="))
+        .find_map(|pair| pair.strip_prefix(name))
         .map(|value| String::from_utf8_lossy(value).trim().to_string())
         .filter(|value| !value.is_empty())
 }
@@ -487,13 +492,13 @@ fn csv_cell(value: &str) -> String {
 fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result<()> {
     writeln!(
         out,
-        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked,preload,script"
+        "pid,ppid,uid,name,executable,flagged,sha256,command_line,listening,cwd,unchecked,preload,script,audit"
     )?;
     for p in processes {
         let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             p.pid,
             number(p.ppid),
             number(p.uid),
@@ -507,6 +512,7 @@ fn write_csv(out: &mut impl Write, processes: &[ProcessInfo]) -> std::io::Result
             p.unchecked,
             csv_cell(p.preload.as_deref().unwrap_or_default()),
             csv_cell(p.temporary_script.as_deref().unwrap_or_default()),
+            csv_cell(p.audit.as_deref().unwrap_or_default()),
         )?;
     }
     Ok(())
@@ -566,6 +572,13 @@ fn write_report(
                 writeln!(
                     out,
                     "       WARNING: LD_PRELOAD is set: {}",
+                    printable(libraries)
+                )?;
+            }
+            if let Some(libraries) = &process.audit {
+                writeln!(
+                    out,
+                    "       WARNING: LD_AUDIT is set: {}",
                     printable(libraries)
                 )?;
             }
@@ -1055,5 +1068,22 @@ mod dotted_script_paths {
         assert_eq!(found("//tmp/./x.sh", "/"), tmp);
         assert_eq!(found("/tmp/../opt/x.sh", "/"), None);
         assert_eq!(found("../opt/x.sh", "/tmp"), None);
+    }
+}
+
+#[cfg(test)]
+mod audit_library {
+    use super::*;
+
+    #[test]
+    fn ld_audit_is_flagged() {
+        let root = std::env::temp_dir().join(format!("pl-audit-{}", std::process::id()));
+        fs::create_dir_all(root.join("11")).unwrap();
+        fs::write(root.join("11/environ"), b"HOME=/\0LD_AUDIT=/opt/x.so\0").unwrap();
+        let process = inspect_process(&root, 11).unwrap();
+        assert_eq!(process.audit.as_deref(), Some("/opt/x.so"));
+        assert!(process.preload.is_none());
+        assert!(flagged(&process));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

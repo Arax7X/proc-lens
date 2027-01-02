@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Programs started with `LD_AUDIT` are flagged, and the CSV has a new last column for it.
 - A script reached through `..`, as in `bash ../tmp/x.sh`, is flagged.
 - The value of an option, as in `bash -o pipefail` or `python3 -W ignore`, is no longer taken for the script, and `python3 -um module` is not mistaken for one.
 - Programs that use a kernel thread name are flagged.
