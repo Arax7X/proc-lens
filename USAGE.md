@@ -40,7 +40,8 @@ proc-lens --name nginx
 proc-lens --pid 1234
 ```
 
-Each process shows its command line. Programs running from `/tmp`, `/var/tmp` or `/dev/shm`, and shells or interpreters running a script from there, are flagged. So are programs started with
+Each process shows its command line. Programs running from `/tmp`, `/var/tmp` or `/dev/shm`, and shells or interpreters running a script from there, are flagged, as is Java running a jar or an
+agent from there. So are programs started with
 `LD_PRELOAD` or `LD_AUDIT`, which load extra code into them. Command lines can contain secrets, so take care when sharing the output.
 
 ## Only what needs a look

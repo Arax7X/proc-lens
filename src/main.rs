@@ -146,6 +146,9 @@ fn temporary_script(executable: &str, cmdline: &[u8], cwd: Option<&str>) -> Opti
         .trim_end_matches(" (deleted)")
         .rsplit('/')
         .next()?;
+    if program == "java" {
+        return temporary_java(cmdline, cwd);
+    }
     let shell = matches!(program, "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash");
     let python = program.starts_with("python");
     if !(shell || python || matches!(program, "perl" | "ruby" | "node" | "php" | "lua")) {
@@ -178,6 +181,46 @@ fn temporary_script(executable: &str, cmdline: &[u8], cwd: Option<&str>) -> Opti
     };
     let path = without_dots(&path);
     in_temporary_folder(&path).then_some(path)
+}
+
+/// The jar or Java agent in a temporary folder that Java was started with.
+fn temporary_java(cmdline: &[u8], cwd: Option<&str>) -> Option<String> {
+    let temporary = |file: &str| {
+        let path = if file.starts_with('/') {
+            file.to_string()
+        } else {
+            format!("{}/{file}", cwd?)
+        };
+        let path = without_dots(&path);
+        in_temporary_folder(&path).then_some(path)
+    };
+    let mut arguments = cmdline
+        .split(|byte| *byte == 0)
+        .skip(1)
+        .map(String::from_utf8_lossy);
+    while let Some(argument) = arguments.next() {
+        if argument == "-jar" {
+            return temporary(&arguments.next()?);
+        }
+        if matches!(
+            argument.as_ref(),
+            "-cp" | "-classpath" | "--class-path" | "-p" | "--module-path"
+        ) {
+            arguments.next()?;
+        } else if let Some(agent) = argument
+            .strip_prefix("-javaagent:")
+            .or_else(|| argument.strip_prefix("-agentpath:"))
+        {
+            // Options for the agent follow a "=".
+            if let Some(found) = temporary(agent.split('=').next().unwrap_or_default()) {
+                return Some(found);
+            }
+        } else if !argument.starts_with('-') {
+            // The class to run; what follows is for that program.
+            return None;
+        }
+    }
+    None
 }
 
 /// `/root/../tmp/x` is in `/tmp`: drops "." and doubled slashes, and lets ".."
@@ -1085,5 +1128,28 @@ mod audit_library {
         assert!(process.preload.is_none());
         assert!(flagged(&process));
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod java {
+    use super::*;
+
+    fn script(arguments: &[u8]) -> Option<String> {
+        temporary_script("/usr/lib/jvm/bin/java", arguments, Some("/tmp/w"))
+    }
+
+    #[test]
+    fn jars_and_agents_in_temporary_folders_are_found() {
+        assert_eq!(
+            script(b"java\0-Xmx1g\0-jar\0/dev/shm/a.jar\0").as_deref(),
+            Some("/dev/shm/a.jar")
+        );
+        assert_eq!(
+            script(b"java\0-cp\0lib\0-javaagent:a.jar=port=1\0Main\0").as_deref(),
+            Some("/tmp/w/a.jar")
+        );
+        assert!(script(b"java\0-jar\0/opt/app.jar\0/tmp/in.jar\0").is_none());
+        assert!(script(b"java\0-cp\0/opt/lib\0Main\0-jar\0/tmp/x.jar\0").is_none());
     }
 }
