@@ -171,13 +171,26 @@ fn temporary_script(executable: &str, cmdline: &[u8], cwd: Option<&str>) -> Opti
     let path = if script.starts_with('/') {
         script
     } else {
-        format!(
-            "{}/{}",
-            cwd?.trim_end_matches('/'),
-            script.trim_start_matches("./")
-        )
+        format!("{}/{script}", cwd?)
     };
+    let path = without_dots(&path);
     in_temporary_folder(&path).then_some(path)
+}
+
+/// `/root/../tmp/x` is in `/tmp`: drops "." and doubled slashes, and lets ".."
+/// take back the folder before it.
+fn without_dots(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
@@ -1023,5 +1036,24 @@ mod option_values {
             found("/bin/python3", &["python3", "-X", "dev", "run.sh"]),
             script
         );
+    }
+}
+
+#[cfg(test)]
+mod dotted_script_paths {
+    use super::*;
+
+    #[test]
+    fn dots_in_a_script_path_are_followed() {
+        let found = |script: &str, cwd: &str| {
+            let cmdline = format!("bash\0{script}\0");
+            temporary_script("/usr/bin/bash", cmdline.as_bytes(), Some(cwd))
+        };
+        let tmp = Some("/tmp/x.sh".to_string());
+        assert_eq!(found("../tmp/x.sh", "/root"), tmp);
+        assert_eq!(found("/usr/../tmp/x.sh", "/"), tmp);
+        assert_eq!(found("//tmp/./x.sh", "/"), tmp);
+        assert_eq!(found("/tmp/../opt/x.sh", "/"), None);
+        assert_eq!(found("../opt/x.sh", "/tmp"), None);
     }
 }
