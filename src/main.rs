@@ -926,7 +926,10 @@ mod csv_folder {
         let mut out = Vec::new();
         write_csv(&mut out, &[process]).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.ends_with(",\"/srv/app\",false,\"\",\"\"\n"), "{text}");
+        assert!(
+            text.ends_with(",\"/srv/app\",false,\"\",\"\",\"\"\n"),
+            "{text}"
+        );
     }
 }
 
